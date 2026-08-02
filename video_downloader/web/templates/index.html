@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Downloader</title>
+<style>
+  :root { --border:#d9dee5; --accent:#2563eb; --bg:#f6f7f9; --ok:#16a34a; --err:#dc2626; --warn:#d97706; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Segoe UI",system-ui,Arial,sans-serif; background:var(--bg); color:#1f2937; }
+  header { background:#1f2937; color:#fff; padding:14px 24px; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; }
+  main { max-width:1100px; margin:0 auto; padding:20px 24px; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  textarea { width:100%; height:120px; font-family:Consolas,monospace; font-size:13px; border:1px solid var(--border); border-radius:6px; padding:8px; resize:vertical; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  input[type=text], select { border:1px solid var(--border); border-radius:6px; padding:7px 9px; font-size:13px; }
+  input[type=text] { flex:1; min-width:200px; }
+  label { font-size:13px; color:#4b5563; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:8px 14px; font-size:13px; cursor:pointer; }
+  button:hover { filter:brightness(1.05); }
+  button.secondary { background:#6b7280; }
+  button.danger { background:var(--err); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+  th { background:#f3f4f6; font-weight:600; }
+  td.url { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; white-space:nowrap; }
+  .pill.Queued { background:#e0e7ff; color:#3730a3; }
+  .pill.Downloading { background:#fef3c7; color:var(--warn); }
+  .pill.Completed { background:#dcfce7; color:var(--ok); }
+  .pill.Failed, .pill.Invalid { background:#fee2e2; color:var(--err); }
+  .pill.Duplicate { background:#f3f4f6; color:#4b5563; }
+  .pill.Cancelled { background:#e5e7eb; color:#374151; }
+  .bar { width:90px; height:8px; background:#e5e7eb; border-radius:4px; overflow:hidden; display:inline-block; vertical-align:middle; }
+  .bar span { display:block; height:100%; background:var(--accent); }
+  .msg { font-size:13px; margin:8px 0; }
+  .msg.err { color:var(--err); }
+  #drop { border:2px dashed var(--border); border-radius:8px; padding:16px; text-align:center; color:#6b7280; font-size:13px; margin-top:10px; }
+  #drop.over { border-color:var(--accent); background:#eff6ff; }
+</style>
+</head>
+<body>
+<header><h1>Video Downloader</h1><span style="font-size:13px;color:#9ca3af">TikTok / Facebook / Douyin</span></header>
+<main>
+  <div class="card">
+    <h2>Import video links</h2>
+    <textarea id="links" placeholder="Paste one video URL per line...&#10;https://www.tiktok.com/@user/video/123&#10;https://www.facebook.com/reel/123"></textarea>
+    <div id="drop">or drop a .csv / .xlsx / .xlsm file here</div>
+    <input id="file" type="file" accept=".csv,.xlsx,.xlsm" style="display:none">
+    <div class="row">
+      <button id="parseBtn">Parse links</button>
+      <button id="clearBtn" class="secondary">Clear list</button>
+      <span id="summary" class="msg"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Downloads</h2>
+    <div class="row">
+      <input id="output" type="text" value="output" title="Output folder">
+      <select id="quality">
+        <option value="best">Best available</option>
+        <option value="1080p">1080p or lower</option>
+        <option value="720p">720p or lower</option>
+        <option value="audio">Audio only</option>
+      </select>
+      <button id="startBtn">Start download</button>
+      <button id="cancelAllBtn" class="danger" disabled>Cancel all</button>
+      <button id="refreshBtn" class="secondary">Refresh</button>
+    </div>
+    <table>
+      <thead><tr><th style="width:32px">#</th><th>URL</th><th>Platform</th><th>Status</th><th>Progress</th><th>Speed</th><th>ETA</th><th>File name</th><th>Error</th></tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+  let entries = [];
+  let jobs = [];
+  let pollTimer = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function setSummary(text, isErr) {
+    const el = $("summary");
+    el.textContent = text;
+    el.className = "msg" + (isErr ? " err" : "");
+  }
+
+  function platformCell(p) {
+    return p === "Unknown" ? '<span class="pill Invalid">Unknown</span>' : `<span class="pill Queued">${p}</span>`;
+  }
+
+  function statusPill(s) {
+    const map = { Queued:"#e0e7ff;#3730a3", Downloading:"#fef3c7;#d97706", Completed:"#dcfce7;#16a34a", Failed:"#fee2e2;#dc2626", Invalid:"#fee2e2;#dc2626", Duplicate:"#f3f4f6;#4b5563", Cancelled:"#e5e7eb;#374151" };
+    const [bg, fg] = (map[s] || "#f3f4f6;#4b5563").split(";");
+    return `<span class="pill" style="background:${bg};color:${fg}">${s}</span>`;
+  }
+
+  function render() {
+    const tbody = $("tbody");
+    tbody.innerHTML = "";
+    entries.forEach((entry, i) => {
+      const job = jobs.find(j => j.url === entry.url);
+      const status = job ? job.status : entry.status;
+      const progress = job ? job.progress : 0;
+      const speed = job ? job.speed : "";
+      const eta = job ? job.eta : "";
+      const filename = job ? job.filename : "";
+      const error = job ? job.error : (entry.error || "");
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${i + 1}</td>
+        <td class="url" title="${escapeHtml(entry.url)}">${escapeHtml(entry.url)}</td>
+        <td>${platformCell(entry.platform)}</td>
+        <td>${statusPill(status)}</td>
+        <td><div class="bar"><span style="width:${progress}%"></span></div> ${Math.round(progress)}%</td>
+        <td>${escapeHtml(speed)}</td>
+        <td>${escapeHtml(eta)}</td>
+        <td>${escapeHtml(filename)}</td>
+        <td style="color:var(--err);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(error)}">${escapeHtml(error)}</td>`;
+      tbody.appendChild(tr);
+    });
+    const running = jobs.some(j => j.status === "Downloading" || j.status === "Queued");
+    $("cancelAllBtn").disabled = !running;
+    if (running && !pollTimer) startPolling();
+    if (!running && pollTimer) stopPolling();
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+  }
+
+  function fetchJson(url, options) {
+    return fetch(url, options).then(r => r.json().then(data => ({ ok: r.ok, data })));
+  }
+
+  function parse() {
+    const text = $("links").value;
+    const body = { text };
+    fetchJson("/api/parse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(({ ok, data }) => {
+        if (!ok) { setSummary("Parse failed", true); return; }
+        entries = data.entries;
+        jobs = [];
+        setSummary(`Parsed ${entries.length} link(s): ${entries.filter(e => e.status === "Queued").length} queued, ${entries.filter(e => e.status !== "Queued").length} skipped.`);
+        render();
+      });
+  }
+
+  function upload(file) {
+    const fd = new FormData();
+    fd.append("file", file);
+    fetchJson("/api/parse", { method: "POST", body: fd })
+      .then(({ ok, data }) => {
+        if (!ok) { setSummary("File parse failed", true); return; }
+        entries = data.entries;
+        jobs = [];
+        setSummary(`Parsed ${entries.length} link(s) from ${file.name}.`);
+        render();
+      });
+  }
+
+  function start() {
+    const queued = entries.filter(e => e.status === "Queued");
+    if (!queued.length) { setSummary("Nothing to download — no queued links.", true); return; }
+    const body = {
+      entries: queued,
+      output_folder: $("output").value.trim(),
+      quality: $("quality").value
+    };
+    fetchJson("/api/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(({ ok, data }) => {
+        if (!ok) { setSummary(data.error || "Start failed", true); return; }
+        jobs = data.jobs;
+        setSummary(`Started ${data.jobs.length} download(s).`);
+        startPolling();
+        render();
+      });
+  }
+
+  function refresh() {
+    fetchJson("/api/status").then(({ ok, data }) => { if (ok) { jobs = data.jobs; render(); } });
+  }
+
+  function cancelAll() {
+    fetchJson("/api/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+      .then(({ ok, data }) => { if (ok) { jobs = data.jobs; setSummary("Cancel requested."); render(); } });
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(refresh, 1000);
+  }
+
+  function stopPolling() {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  $("parseBtn").addEventListener("click", parse);
+  $("clearBtn").addEventListener("click", () => { entries = []; jobs = []; $("tbody").innerHTML = ""; setSummary(""); });
+  $("startBtn").addEventListener("click", start);
+  $("refreshBtn").addEventListener("click", refresh);
+  $("cancelAllBtn").addEventListener("click", cancelAll);
+
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", () => { if ($("file").files[0]) upload($("file").files[0]); $("file").value = ""; });
+  ["dragover", "dragenter"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) upload(f); });
+
+  refresh();
+</script>
+</body>
+</html>

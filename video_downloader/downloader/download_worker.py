@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from PySide6.QtCore import QObject, Signal, Slot
+import yt_dlp
+from video_downloader.downloader.error_classifier import classify_extraction_error
+
+ProgressHook = Callable[[dict[str, object]], None]
+
+QUALITY_FORMATS: dict[str, str] = {
+    "best": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+    "1080p": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+    "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+    "audio": "bestaudio/best",
+}
+
+
+def build_ydl_options(output_folder: str | Path, options: dict[str, object], progress_hooks: list[ProgressHook] | None = None) -> dict[str, object]:
+    quality = str(options.get("quality", "best"))
+    fmt = QUALITY_FORMATS.get(quality, QUALITY_FORMATS["best"])
+    return {
+        "format": fmt,
+        "outtmpl": str(Path(output_folder) / "%(title)s [%(id)s].%(ext)s"),
+        "progress_hooks": list(progress_hooks or []),
+        "noplaylist": True,
+        "retries": int(options.get("retries", 3)),
+        "socket_timeout": int(options.get("timeout", 30)),
+        "continuedl": True,
+        "writethumbnail": bool(options.get("thumbnail", False)),
+        "embedmetadata": bool(options.get("metadata", False)),
+        "quiet": True,
+        "no_warnings": True,
+    }
+
+
+def download_video(url: str, output_folder: str | Path, options: dict[str, object], progress_hook: ProgressHook | None = None) -> dict[str, object]:
+    """Download a single public video with yt-dlp. Raises on failure."""
+    output_path = Path(output_folder)
+    output_path.mkdir(parents=True, exist_ok=True)
+    ydl_opts = build_ydl_options(output_path, options, [progress_hook] if progress_hook else None)
+    with yt_dlp.YoutubeDL(ydl_opts) as downloader:
+        info = downloader.extract_info(url, download=True)
+    return {
+        "url": url,
+        "title": info.get("title", ""),
+        "id": info.get("id", ""),
+        "duration": info.get("duration", ""),
+        "path": str(downloader.prepare_filename(info)),
+    }
+
+
+class DownloadWorker(QObject):
+    progress = Signal(dict)
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, url: str, output_folder: str, options: dict[str, object]) -> None:
+        super().__init__(); self.url = url; self.output_folder = Path(output_folder); self.options = options; self._cancelled = False
+
+    def cancel(self) -> None: self._cancelled = True
+
+    @Slot()
+    def run(self) -> None:
+        def hook(data: dict[str, object]) -> None:
+            if self._cancelled: raise RuntimeError("Cancelled by user")
+            self.progress.emit(data)
+        try:
+            self.finished.emit(download_video(self.url, self.output_folder, self.options, hook))
+        except Exception as exc:
+            self.failed.emit(classify_extraction_error(str(exc)))
