@@ -16,10 +16,18 @@ QUALITY_FORMATS: dict[str, str] = {
 }
 
 
+# A realistic browser User-Agent helps bypass bot-detection on platforms like Douyin.
+_DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/127.0.0.0 Safari/537.36"
+)
+
+
 def build_ydl_options(output_folder: str | Path, options: dict[str, object], progress_hooks: list[ProgressHook] | None = None) -> dict[str, object]:
     quality = str(options.get("quality", "best"))
     fmt = QUALITY_FORMATS.get(quality, QUALITY_FORMATS["best"])
-    return {
+    opts: dict[str, object] = {
         "format": fmt,
         "outtmpl": str(Path(output_folder) / "%(title)s [%(id)s].%(ext)s"),
         "progress_hooks": list(progress_hooks or []),
@@ -31,7 +39,13 @@ def build_ydl_options(output_folder: str | Path, options: dict[str, object], pro
         "embedmetadata": bool(options.get("metadata", False)),
         "quiet": True,
         "no_warnings": True,
+        "http_headers": {"User-Agent": _DEFAULT_USER_AGENT},
     }
+    # Optional Netscape-format cookies file (required for Douyin and other gated platforms).
+    cookiefile = options.get("cookiefile", "")
+    if cookiefile:
+        opts["cookiefile"] = str(cookiefile)
+    return opts
 
 
 def download_video(url: str, output_folder: str | Path, options: dict[str, object], progress_hook: ProgressHook | None = None) -> dict[str, object]:

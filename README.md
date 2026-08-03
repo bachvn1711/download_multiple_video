@@ -16,13 +16,40 @@ On Windows use `.venv\\Scripts\\pip.exe` and `.venv\\Scripts\\python.exe`. FFmpe
 
 ## Web UI (browser)
 
-A browser-based UI lets you paste a list of links or drop a `.csv` / `.xlsx` file, then start, monitor, and cancel downloads without installing the desktop app:
+A browser-based UI lets you paste a list of links or drop a `.csv` / `.xlsx` file, then start, monitor, and cancel downloads without installing the desktop app.
+
+### 1. Install (once)
 
 ```bash
-.venv/bin/python -m video_downloader.web.server --port 5000
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
 
-On Windows use `.venv\\Scripts\\python.exe -m video_downloader.web.server`. Open http://127.0.0.1:5000. Optional flags: `--host`, `--port`, `--debug`, and `--workers N` to cap concurrent downloads (default 4).
+On Windows use `.venv\\Scripts\\pip.exe`. FFmpeg must be on `PATH` (run `ffmpeg -version`) so yt-dlp can merge video + audio streams.
+
+### 2. Start the server
+
+```bash
+.venv/bin/python -m video_downloader.web.server
+```
+
+On Windows use `.venv\\Scripts\\python.exe -m video_downloader.web.server`. Optional flags: `--host` (default `127.0.0.1`), `--port` (default `5000`), `--debug`, and `--workers N` to cap concurrent downloads (default 4).
+
+### 3. Open the app and download
+
+1. Open http://127.0.0.1:5000 in your browser.
+2. Paste one video URL per line into the box (or drop a `.csv` / `.xlsx` file with URLs in column A).
+3. Click **Parse links** — each row is validated and labeled `Queued`, `Invalid`, or `Duplicate`.
+4. Optionally change the **output folder** (default `output/` next to the repo) and **quality** (best / 1080p / 720p / audio only).
+5. Click **Start download**. Progress, speed, and ETA update live; use **Cancel all** to stop queued and running jobs.
+6. Videos are saved to the output folder as `Title [id].mp4`. Refresh **status** to re-check any completed/failed rows.
+
+To try it with the sample list:
+
+```bash
+.venv/bin/python -m video_downloader.web.server
+# open http://127.0.0.1:5000, upload sample_input.csv, click Parse links, then Start download
+```
 
 The Excel tab accepts `.xlsx`, `.xlsm`, and `.csv`, reads column A, preserves source row numbers, labels invalid and duplicate rows, and exports reports as Excel or CSV. The channel tab is intentionally conservative: public channel enumeration is extractor-dependent and must be provided by yt-dlp; unavailable listings are reported rather than bypassed.
 
