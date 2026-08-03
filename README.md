@@ -42,7 +42,7 @@ On Windows use `.venv\\Scripts\\python.exe -m video_downloader.web.server`. Opti
 3. Click **Parse links** — each row is validated and labeled `Queued`, `Invalid`, or `Duplicate`.
 4. Optionally change the **output folder** (default `output/` next to the repo) and **quality** (best / 1080p / 720p / audio only).
 5. Click **Start download**. Progress, speed, and ETA update live; use **Cancel all** to stop queued and running jobs.
-6. Videos are saved to the output folder as `Title [id].mp4`. Refresh **status** to re-check any completed/failed rows.
+6. Videos are saved in platform folders under the output folder as `douyin/douyin_<id>.mp4`, `tiktok/tiktok_<id>.mp4`, or `facebook/facebook_<id>.mp4`. Refresh **status** to re-check any completed/failed rows.
 
 To try it with the sample list:
 

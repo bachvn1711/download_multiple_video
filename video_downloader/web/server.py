@@ -95,12 +95,19 @@ def create_app(service: DownloadService | None = None) -> Flask:
             "quality": str(body.get("quality", "best")),
             "retries": int(body.get("retries", 3)),
             "timeout": int(body.get("timeout", 30)),
+            "cookiefile": body.get("cookiefile", ""),
         }
+        clip_start = body.get("clip_start")
+        clip_end = body.get("clip_end")
+        if isinstance(clip_start, (int, float)) and isinstance(clip_end, (int, float)) and clip_end > clip_start >= 0:
+            options["download_sections"] = f"*{clip_start}-{clip_end}"
+            
         service = app.config["SERVICE"]
         for entry in entries:
             if entry.get("status") != "Queued":
                 continue
             service.add(entry["url"], entry.get("platform", "Unknown"), output_folder, options)
+
         return jsonify({"jobs": service.status()})
 
     @app.post("/api/channel/scan")
@@ -131,11 +138,15 @@ def create_app(service: DownloadService | None = None) -> Flask:
         quality = str(body.get("quality", "best"))
         if quality not in {"best", "1080p", "720p", "audio"}:
             return jsonify({"error": "Unsupported quality"}), 400
-        options: dict[str, Any] = {"quality": quality}
+        options: dict[str, Any] = {
+            "quality": quality,
+            "cookiefile": body.get("cookiefile", ""),
+        }
         clip_start = body.get("clip_start")
         clip_end = body.get("clip_end")
         if isinstance(clip_start, (int, float)) and isinstance(clip_end, (int, float)) and clip_end > clip_start >= 0:
             options["download_sections"] = f"*{clip_start}-{clip_end}"
+
         jobs: list[str] = []
         service = app.config["SERVICE"]
         for video in videos:
