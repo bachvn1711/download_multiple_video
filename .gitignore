@@ -1,0 +1,12 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+outputs/
+output/
+demo_output/
+.cache/
+*.xlsx
+*.csv
+!sample_input.csv
+!requirements.txt
