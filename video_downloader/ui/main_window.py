@@ -5,13 +5,13 @@ from PySide6.QtCore import QThread, Signal, QObject
 from PySide6.QtWidgets import QMainWindow, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit, QFileDialog, QTableWidget, QTableWidgetItem, QLabel, QComboBox, QSpinBox, QMessageBox
 from video_downloader.sources.excel_reader import read_urls, ImportedURL
 from video_downloader.reports.report_generator import export_report
-from video_downloader.downloader.download_worker import DownloadWorker
-from video_downloader.downloader.error_classifier import AUTHENTICATION_REQUIRED, COOKIES_REQUIRED
+from video_downloader.downloader.download_worker import ChannelVideo, DownloadWorker, download_video, scan_public_channel
+from video_downloader.downloader.error_classifier import AUTHENTICATION_REQUIRED, COOKIES_REQUIRED, classify_extraction_error
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
-        super().__init__(); self.setWindowTitle("Multi-Platform Video Downloader"); self.resize(1100, 700); self.rows: list[ImportedURL] = []; self.threads: list[QThread] = []
+        super().__init__(); self.setWindowTitle("Multi-Platform Video Downloader"); self.resize(1100, 700); self.rows: list[ImportedURL] = []; self.threads: list[QThread] = []; self.channel_videos: list[ChannelVideo] = []
         tabs = QTabWidget(); tabs.addTab(self._excel_tab(), "Excel URL Download"); tabs.addTab(self._channel_tab(), "Channel Download"); self.setCentralWidget(tabs)
 
     def _excel_tab(self) -> QWidget:
@@ -35,7 +35,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions); self.table = QTableWidget(0, 9); self.table.setHorizontalHeaderLabels(["Row", "URL", "Platform", "Status", "Progress", "Speed", "ETA", "File name", "Error"]); layout.addWidget(self.table); return widget
 
     def _channel_tab(self) -> QWidget:
-        widget = QWidget(); layout = QVBoxLayout(widget); controls = QHBoxLayout(); self.channel_url = QLineEdit(); self.channel_url.setPlaceholderText("Public TikTok, Facebook, or Douyin profile URL"); controls.addWidget(self.channel_url); scan = QPushButton("Scan channel"); scan.clicked.connect(self._scan); controls.addWidget(scan); layout.addLayout(controls); layout.addWidget(QLabel("Public extractors only. Official platform credentials are optional and do not enable unrestricted downloading. Login, CAPTCHA, private content, DRM, and security-control bypass are not supported.")); self.channel_table = QTableWidget(0, 6); self.channel_table.setHorizontalHeaderLabels(["Title", "Video URL", "Upload date", "Duration", "Thumbnail", "Status"]); layout.addWidget(self.channel_table); return widget
+        widget = QWidget(); layout = QVBoxLayout(widget); controls = QHBoxLayout(); self.channel_url = QLineEdit(); self.channel_url.setPlaceholderText("Public TikTok, Facebook, or Douyin profile URL"); controls.addWidget(self.channel_url); scan = QPushButton("Scan channel"); scan.clicked.connect(self._scan); controls.addWidget(scan); download = QPushButton("Download listed"); download.clicked.connect(self._download_listed); controls.addWidget(download); layout.addLayout(controls); layout.addWidget(QLabel("Public extractors only. The account owner must have rights to the listed videos. Login, CAPTCHA, private content, DRM, and security-control bypass are not supported.")); self.channel_table = QTableWidget(0, 6); self.channel_table.setHorizontalHeaderLabels(["Title", "Video URL", "Upload date", "Duration", "Thumbnail", "Status"]); layout.addWidget(self.channel_table); return widget
 
     def _choose_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select output folder")
@@ -78,4 +78,85 @@ class MainWindow(QMainWindow):
     def _export(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export report", "download_report.xlsx", "Excel/CSV (*.xlsx *.csv)")
         if path: export_report([], path)
-    def _scan(self) -> None: QMessageBox.information(self, "Channel scan", "Channel scanning is available through yt-dlp public extractors; run the scan from a configured build with network access.")
+    def _scan(self) -> None:
+        channel_url = self.channel_url.text().strip()
+        if not channel_url:
+            QMessageBox.warning(self, "Channel scan", "Enter a public channel URL.")
+            return
+        thread = QThread(self)
+        worker = ChannelScanWorker(channel_url)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.scanned.connect(self._show_channel_videos)
+        worker.failed.connect(lambda error: QMessageBox.warning(self, "Channel scan", error))
+        worker.scanned.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self.threads.append(thread)
+        thread.start()
+
+    def _show_channel_videos(self, videos: list[ChannelVideo]) -> None:
+        self.channel_videos = videos
+        self.channel_table.setRowCount(len(videos))
+        for index, video in enumerate(videos):
+            values = [video.title, video.url, video.upload_date, video.duration or "", video.thumbnail, "Listed"]
+            for column, value in enumerate(values):
+                self.channel_table.setItem(index, column, QTableWidgetItem(str(value)))
+
+    def _download_listed(self) -> None:
+        if not self.channel_videos:
+            QMessageBox.warning(self, "Channel download", "Scan a public channel before downloading.")
+            return
+        thread = QThread(self)
+        worker = ChannelDownloadWorker(self.channel_videos, self.output.text())
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.video_started.connect(lambda index: self.channel_table.item(index, 5).setText("Downloading"))
+        worker.video_completed.connect(lambda index: self.channel_table.item(index, 5).setText("Completed"))
+        worker.video_failed.connect(lambda index, error: self.channel_table.item(index, 5).setText(error))
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        self.threads.append(thread)
+        thread.start()
+
+
+class ChannelScanWorker(QObject):
+    scanned = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, channel_url: str) -> None:
+        super().__init__()
+        self._channel_url = channel_url
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            self.scanned.emit(scan_public_channel(self._channel_url))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ChannelDownloadWorker(QObject):
+    video_started = Signal(int)
+    video_completed = Signal(int)
+    video_failed = Signal(int, str)
+    finished = Signal()
+
+    def __init__(self, videos: list[ChannelVideo], output_folder: str) -> None:
+        super().__init__()
+        self._videos = videos
+        self._output_folder = output_folder
+
+    @Slot()
+    def run(self) -> None:
+        for index, video in enumerate(self._videos):
+            self.video_started.emit(index)
+            try:
+                download_video(video.url, self._output_folder, {"quality": "best"})
+            except Exception as exc:
+                self.video_failed.emit(index, classify_extraction_error(str(exc)))
+            else:
+                self.video_completed.emit(index)
+        self.finished.emit()

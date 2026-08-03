@@ -1,12 +1,31 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 from PySide6.QtCore import QObject, Signal, Slot
 import yt_dlp
 from video_downloader.downloader.error_classifier import classify_extraction_error
+from video_downloader.utils.validators import detect_platform, normalize_url
 
 ProgressHook = Callable[[dict[str, object]], None]
+
+
+@dataclass(frozen=True)
+class ChannelVideo:
+    """A public video entry returned by a channel extractor."""
+
+    url: str
+    title: str
+    video_id: str
+    upload_date: str
+    duration: int | None
+    thumbnail: str
+
+
+class ChannelScanError(RuntimeError):
+    """Raised when a public channel cannot be enumerated."""
 
 QUALITY_FORMATS: dict[str, str] = {
     "best": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
@@ -62,6 +81,57 @@ def download_video(url: str, output_folder: str | Path, options: dict[str, objec
         "duration": info.get("duration", ""),
         "path": str(downloader.prepare_filename(info)),
     }
+
+
+def scan_public_channel(channel_url: str, max_videos: int = 100) -> list[ChannelVideo]:
+    """Enumerate public channel entries without authentication or downloading media."""
+    if isinstance(max_videos, bool) or not isinstance(max_videos, int) or not 1 <= max_videos <= 1_000:
+        raise ValueError("max_videos must be an integer between 1 and 1000")
+    normalized_url = normalize_url(channel_url)
+    hostname = urlparse(normalized_url).hostname or ""
+    if hostname.casefold() == "l.facebook.com" or detect_platform(normalized_url) == "Unknown":
+        raise ValueError("Channel URL must be a direct TikTok, Facebook, or Douyin URL")
+
+    scan_options: dict[str, object] = {
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+        "playlistend": max_videos,
+        "quiet": True,
+        "no_warnings": True,
+        "http_headers": {"User-Agent": _DEFAULT_USER_AGENT},
+    }
+    try:
+        with yt_dlp.YoutubeDL(scan_options) as downloader:
+            info = downloader.extract_info(normalized_url, download=False)
+    except Exception as exc:
+        raise ChannelScanError(classify_extraction_error(str(exc))) from exc
+
+    raw_entries = info.get("entries") if isinstance(info, dict) else None
+    if not isinstance(raw_entries, list):
+        raise ChannelScanError("The URL did not produce a public channel listing")
+
+    videos: list[ChannelVideo] = []
+    for raw_entry in raw_entries:
+        if not isinstance(raw_entry, dict):
+            continue
+        webpage_url = raw_entry.get("webpage_url") or raw_entry.get("original_url") or raw_entry.get("url")
+        if not isinstance(webpage_url, str) or not webpage_url.startswith(("http://", "https://")):
+            continue
+        duration = raw_entry.get("duration")
+        videos.append(
+            ChannelVideo(
+                url=webpage_url,
+                title=str(raw_entry.get("title") or "Untitled"),
+                video_id=str(raw_entry.get("id") or ""),
+                upload_date=str(raw_entry.get("upload_date") or ""),
+                duration=duration if isinstance(duration, int) else None,
+                thumbnail=str(raw_entry.get("thumbnail") or ""),
+            )
+        )
+
+    if not videos:
+        raise ChannelScanError("No downloadable public videos were returned by the platform extractor")
+    return videos
 
 
 class DownloadWorker(QObject):

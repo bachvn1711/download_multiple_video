@@ -51,7 +51,7 @@ To try it with the sample list:
 # open http://127.0.0.1:5000, upload sample_input.csv, click Parse links, then Start download
 ```
 
-The Excel tab accepts `.xlsx`, `.xlsm`, and `.csv`, reads column A, preserves source row numbers, labels invalid and duplicate rows, and exports reports as Excel or CSV. The channel tab is intentionally conservative: public channel enumeration is extractor-dependent and must be provided by yt-dlp; unavailable listings are reported rather than bypassed.
+The Excel tab accepts `.xlsx`, `.xlsm`, and `.csv`, reads column A, preserves source row numbers, labels invalid and duplicate rows, and exports reports as Excel or CSV. The channel tab scans a public TikTok, Facebook, or Douyin profile through yt-dlp, lists the returned public video URLs, and downloads the listed entries on request. Channel enumeration remains extractor-dependent; unavailable listings are reported rather than bypassed.
 
 ## Compliance and limitations
 
