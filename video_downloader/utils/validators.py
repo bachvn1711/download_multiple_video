@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 SUPPORTED_HOSTS = {
     "tiktok.com": "TikTok", "vm.tiktok.com": "TikTok", "vt.tiktok.com": "TikTok",
     "facebook.com": "Facebook_Reels", "fb.watch": "Facebook_Reels",
-    "douyin.com": "Douyin", "v.douyin.com": "Douyin",
+    "douyin.com": "Douyin", "v.douyin.com": "Douyin", "iesdouyin.com": "Douyin",
 }
 
 
@@ -26,4 +26,3 @@ def detect_platform(url: str) -> str:
         if host == domain or host.endswith("." + domain):
             return platform
     return "Unknown"
-

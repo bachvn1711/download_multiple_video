@@ -35,11 +35,21 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions); self.table = QTableWidget(0, 9); self.table.setHorizontalHeaderLabels(["Row", "URL", "Platform", "Status", "Progress", "Speed", "ETA", "File name", "Error"]); layout.addWidget(self.table); return widget
 
     def _channel_tab(self) -> QWidget:
-        widget = QWidget(); layout = QVBoxLayout(widget); controls = QHBoxLayout(); self.channel_url = QLineEdit(); self.channel_url.setPlaceholderText("Public TikTok, Facebook, or Douyin profile URL"); controls.addWidget(self.channel_url); scan = QPushButton("Scan channel"); scan.clicked.connect(self._scan); controls.addWidget(scan); download = QPushButton("Download listed"); download.clicked.connect(self._download_listed); controls.addWidget(download); layout.addLayout(controls); layout.addWidget(QLabel("Public extractors only. The account owner must have rights to the listed videos. Login, CAPTCHA, private content, DRM, and security-control bypass are not supported.")); self.channel_table = QTableWidget(0, 6); self.channel_table.setHorizontalHeaderLabels(["Title", "Video URL", "Upload date", "Duration", "Thumbnail", "Status"]); layout.addWidget(self.channel_table); return widget
+        widget = QWidget(); layout = QVBoxLayout(widget); controls = QHBoxLayout()
+        self.channel_url = QLineEdit(); self.channel_url.setPlaceholderText("Public TikTok, Facebook, or Douyin profile URL"); controls.addWidget(self.channel_url)
+        controls.addWidget(QLabel("Max videos")); self.channel_limit = QSpinBox(); self.channel_limit.setRange(1, 1000); self.channel_limit.setValue(100); controls.addWidget(self.channel_limit)
+        controls.addWidget(QLabel("Quality")); self.channel_quality = QComboBox(); self.channel_quality.addItems(["Best available", "1080p or lower", "720p or lower", "Audio only"]); controls.addWidget(self.channel_quality)
+        scan = QPushButton("Scan channel"); scan.clicked.connect(self._scan); controls.addWidget(scan); download = QPushButton("Download listed"); download.clicked.connect(self._download_listed); controls.addWidget(download); layout.addLayout(controls)
+        output_row = QHBoxLayout(); output_row.addWidget(QLabel("Output folder")); self.channel_output = QLineEdit(str(Path.cwd() / "output")); output_row.addWidget(self.channel_output); choose = QPushButton("Browse"); choose.clicked.connect(self._choose_channel_folder); output_row.addWidget(choose); layout.addLayout(output_row)
+        layout.addWidget(QLabel("Public extractors only. The account owner must have rights to the listed videos. Login, CAPTCHA, private content, DRM, and security-control bypass are not supported.")); self.channel_table = QTableWidget(0, 6); self.channel_table.setHorizontalHeaderLabels(["Title", "Video URL", "Upload date", "Duration", "Thumbnail", "Status"]); layout.addWidget(self.channel_table); return widget
 
     def _choose_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select output folder")
         if folder: self.output.setText(folder)
+
+    def _choose_channel_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select channel output folder")
+        if folder: self.channel_output.setText(folder)
 
     def _choose_cookiefile(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select cookies.txt", "", "Text files (*.txt);;All files (*)")
@@ -84,7 +94,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Channel scan", "Enter a public channel URL.")
             return
         thread = QThread(self)
-        worker = ChannelScanWorker(channel_url)
+        worker = ChannelScanWorker(channel_url, self.channel_limit.value())
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.scanned.connect(self._show_channel_videos)
@@ -109,7 +119,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Channel download", "Scan a public channel before downloading.")
             return
         thread = QThread(self)
-        worker = ChannelDownloadWorker(self.channel_videos, self.output.text())
+        worker = ChannelDownloadWorker(self.channel_videos, self.channel_output.text(), self._quality_value(self.channel_quality))
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.video_started.connect(lambda index: self.channel_table.item(index, 5).setText("Downloading"))
@@ -121,19 +131,24 @@ class MainWindow(QMainWindow):
         self.threads.append(thread)
         thread.start()
 
+    @staticmethod
+    def _quality_value(combo: QComboBox) -> str:
+        return ("best", "1080p", "720p", "audio")[combo.currentIndex()]
+
 
 class ChannelScanWorker(QObject):
     scanned = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, channel_url: str) -> None:
+    def __init__(self, channel_url: str, max_videos: int) -> None:
         super().__init__()
         self._channel_url = channel_url
+        self._max_videos = max_videos
 
     @Slot()
     def run(self) -> None:
         try:
-            self.scanned.emit(scan_public_channel(self._channel_url))
+            self.scanned.emit(scan_public_channel(self._channel_url, self._max_videos))
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -144,17 +159,18 @@ class ChannelDownloadWorker(QObject):
     video_failed = Signal(int, str)
     finished = Signal()
 
-    def __init__(self, videos: list[ChannelVideo], output_folder: str) -> None:
+    def __init__(self, videos: list[ChannelVideo], output_folder: str, quality: str) -> None:
         super().__init__()
         self._videos = videos
         self._output_folder = output_folder
+        self._quality = quality
 
     @Slot()
     def run(self) -> None:
         for index, video in enumerate(self._videos):
             self.video_started.emit(index)
             try:
-                download_video(video.url, self._output_folder, {"quality": "best"})
+                download_video(video.url, self._output_folder, {"quality": self._quality})
             except Exception as exc:
                 self.video_failed.emit(index, classify_extraction_error(str(exc)))
             else:

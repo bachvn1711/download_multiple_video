@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -107,7 +107,7 @@ def scan_public_channel(channel_url: str, max_videos: int = 100) -> list[Channel
         raise ChannelScanError(classify_extraction_error(str(exc))) from exc
 
     raw_entries = info.get("entries") if isinstance(info, dict) else None
-    if not isinstance(raw_entries, list):
+    if not isinstance(raw_entries, Iterable) or isinstance(raw_entries, (str, bytes, dict)):
         raise ChannelScanError("The URL did not produce a public channel listing")
 
     videos: list[ChannelVideo] = []

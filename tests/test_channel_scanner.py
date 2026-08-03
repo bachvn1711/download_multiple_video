@@ -26,6 +26,18 @@ def test_scan_public_channel_returns_public_entries(monkeypatch) -> None:
     assert videos[0].url == "https://www.tiktok.com/@owner/video/1"
 
 
+def test_scan_public_channel_accepts_generator_entries(monkeypatch) -> None:
+    class GeneratorYDL(FakeYDL):
+        def extract_info(self, url: str, download: bool) -> dict[str, object]:
+            return {"entries": iter([{"webpage_url": "https://www.tiktok.com/@owner/video/2", "id": "2"}])}
+
+    monkeypatch.setattr("video_downloader.downloader.download_worker.yt_dlp.YoutubeDL", GeneratorYDL)
+
+    videos = scan_public_channel("https://www.tiktok.com/@owner")
+
+    assert videos[0].video_id == "2"
+
+
 def test_scan_public_channel_rejects_invalid_limit() -> None:
     try:
         scan_public_channel("https://www.tiktok.com/@owner", max_videos=0)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ DOWNLOADING = "Downloading"
 COMPLETED = "Completed"
 FAILED = "Failed"
 CANCELLED = "Cancelled"
+_TRANSIENT_TIKTOK_ERRORS = ("unexpected response from webpage request", "temporarily unavailable", "http error 429")
 
 
 @dataclass
@@ -63,7 +65,19 @@ class DownloadService:
                 self._record_progress(job_id, data)
 
             job.status = DOWNLOADING
-            result = download_video(job.url, output_folder, options, hook)
+            result: dict[str, Any] | None = None
+            for attempt in range(3):
+                try:
+                    result = download_video(job.url, output_folder, options, hook)
+                    break
+                except Exception as exc:
+                    if attempt == 2 or not any(marker in str(exc).casefold() for marker in _TRANSIENT_TIKTOK_ERRORS):
+                        raise
+                    if job_id in self._cancelled:
+                        raise RuntimeError("Cancelled by user") from exc
+                    time.sleep(1.5 * (attempt + 1))
+            if result is None:
+                raise RuntimeError("Download ended without a result")
             if job_id in self._cancelled:
                 job.status = CANCELLED
                 return

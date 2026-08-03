@@ -8,6 +8,9 @@ from flask import Flask, jsonify, render_template, request
 from werkzeug.datastructures import FileStorage
 
 from video_downloader.sources.excel_reader import read_urls
+from video_downloader.downloader.download_worker import ChannelScanError, scan_public_channel
+from video_downloader.downloader.filename_manager import safe_component
+import yt_dlp
 from video_downloader.utils.validators import detect_platform, normalize_url
 from video_downloader.web.service import DownloadService
 
@@ -85,6 +88,9 @@ def create_app(service: DownloadService | None = None) -> Flask:
         if not isinstance(entries, list) or not entries:
             return jsonify({"error": "No valid links to download"}), 400
         output_folder = str(body.get("output_folder") or Path.cwd() / "output")
+        playlist = body.get("playlist")
+        if isinstance(playlist, str) and playlist.strip():
+            output_folder = str(Path(output_folder) / safe_component(playlist, "channel"))
         options = {
             "quality": str(body.get("quality", "best")),
             "retries": int(body.get("retries", 3)),
@@ -96,6 +102,65 @@ def create_app(service: DownloadService | None = None) -> Flask:
                 continue
             service.add(entry["url"], entry.get("platform", "Unknown"), output_folder, options)
         return jsonify({"jobs": service.status()})
+
+    @app.post("/api/channel/scan")
+    def channel_scan() -> Any:
+        body = request.get_json(silent=True) or {}
+        url = body.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return jsonify({"error": "A channel URL is required"}), 400
+        try:
+            limit = int(body.get("limit", 100))
+            videos = scan_public_channel(url, limit)
+        except (ValueError, ChannelScanError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"videos": [
+            {"url": video.url, "title": video.title, "id": video.video_id,
+             "upload_date": video.upload_date, "duration": video.duration,
+             "thumbnail": video.thumbnail}
+            for video in videos
+        ]})
+
+    @app.post("/api/channel/start")
+    def channel_start() -> Any:
+        body = request.get_json(silent=True) or {}
+        videos = body.get("videos")
+        if not isinstance(videos, list) or not videos:
+            return jsonify({"error": "Scan a channel and select at least one video"}), 400
+        output_folder = str(body.get("output_folder") or Path.cwd() / "output")
+        quality = str(body.get("quality", "best"))
+        if quality not in {"best", "1080p", "720p", "audio"}:
+            return jsonify({"error": "Unsupported quality"}), 400
+        options: dict[str, Any] = {"quality": quality}
+        clip_start = body.get("clip_start")
+        clip_end = body.get("clip_end")
+        if isinstance(clip_start, (int, float)) and isinstance(clip_end, (int, float)) and clip_end > clip_start >= 0:
+            options["download_sections"] = f"*{clip_start}-{clip_end}"
+        jobs: list[str] = []
+        service = app.config["SERVICE"]
+        for video in videos:
+            if not isinstance(video, dict) or not isinstance(video.get("url"), str):
+                continue
+            jobs.append(service.add(video["url"], "Channel", output_folder, options))
+        if not jobs:
+            return jsonify({"error": "No valid channel videos were selected"}), 400
+        return jsonify({"jobs": service.status()})
+
+    @app.post("/api/preview")
+    def preview() -> Any:
+        body = request.get_json(silent=True) or {}
+        url = body.get("url")
+        if not isinstance(url, str) or not url.strip():
+            return jsonify({"error": "A video URL is required"}), 400
+        try:
+            with yt_dlp.YoutubeDL({"skip_download": True, "quiet": True, "no_warnings": True}) as downloader:
+                info = downloader.extract_info(url, download=False)
+            stream_url = info.get("url") if isinstance(info, dict) else None
+            if not isinstance(stream_url, str) or not stream_url:
+                raise ValueError("No browser-preview stream was returned")
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify({"url": stream_url, "title": str(info.get("title", ""))})
 
     @app.get("/api/status")
     def status() -> Any:
@@ -121,7 +186,7 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", default=5000, type=int, help="Port (default: 5000)")
     parser.add_argument("--debug", action="store_true", help="Enable Flask debug mode")
-    parser.add_argument("--workers", default=4, type=int, help="Maximum concurrent downloads")
+    parser.add_argument("--workers", default=1, type=int, help="Maximum concurrent downloads (default 1; helps avoid platform rate limits)")
     args = parser.parse_args()
     app = create_app(DownloadService(max_workers=args.workers))
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)

@@ -40,11 +40,40 @@
   .msg.err { color:var(--err); }
   #drop { border:2px dashed var(--border); border-radius:8px; padding:16px; text-align:center; color:#6b7280; font-size:13px; margin-top:10px; }
   #drop.over { border-color:var(--accent); background:#eff6ff; }
+  .library { display:grid; grid-template-columns:minmax(0,2fr) minmax(280px,1fr); gap:16px; }
+  .video-card { border:1px solid var(--border); border-radius:8px; padding:10px; margin-top:10px; display:flex; gap:10px; align-items:center; }
+  .video-card img { width:104px; height:60px; object-fit:cover; background:#e5e7eb; border-radius:5px; }
+  .video-card .meta { flex:1; min-width:0; } .video-card .meta strong { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  video { width:100%; max-height:320px; background:#111; border-radius:6px; }
+  @media (max-width:800px) { .library { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
 <header><h1>Video Downloader</h1><span style="font-size:13px;color:#9ca3af">TikTok / Facebook / Douyin</span></header>
 <main>
+  <div class="card">
+    <h2>Channel library</h2>
+    <div class="row">
+      <input id="channelUrl" type="text" placeholder="Public TikTok, Facebook, or Douyin channel URL">
+      <input id="channelLimit" type="number" min="1" max="1000" value="100" title="Maximum videos">
+      <button id="scanChannelBtn">Scan channel</button>
+    </div>
+    <div class="library">
+      <div><div id="channelVideos"><p class="msg">Scan a channel to populate your media library.</p></div></div>
+      <aside>
+        <video id="preview" controls preload="metadata"></video>
+        <label>Clip start (seconds)<input id="clipStart" type="range" min="0" max="600" value="0"></label>
+        <label>Clip end (seconds)<input id="clipEnd" type="range" min="1" max="600" value="600"></label>
+        <div class="row"><label>Quality <select id="channelQuality"><option value="best">Best</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="audio">Audio only</option></select></label>
+        <label>Folder <input id="channelFolder" type="text" value="output"></label></div>
+        <label>Playlist / folder name<input id="playlistName" type="text" placeholder="Optional collection name"></label>
+        <button id="downloadChannelBtn" disabled>Download selected</button>
+        <p id="channelSummary" class="msg"></p>
+      </aside>
+    </div>
+  </div>
+
   <div class="card">
     <h2>Import video links</h2>
     <textarea id="links" placeholder="Paste one video URL per line...&#10;https://www.tiktok.com/@user/video/123&#10;https://www.facebook.com/reel/123"></textarea>
@@ -82,6 +111,7 @@
   let entries = [];
   let jobs = [];
   let pollTimer = null;
+  let channelVideos = [];
 
   const $ = (id) => document.getElementById(id);
 
@@ -136,7 +166,13 @@
   }
 
   function fetchJson(url, options) {
-    return fetch(url, options).then(r => r.json().then(data => ({ ok: r.ok, data })));
+    return fetch(url, options).then(async response => {
+      const text = await response.text();
+      let data;
+      try { data = text ? JSON.parse(text) : {}; }
+      catch (_) { data = { error: response.status === 404 ? "Channel API is unavailable. Restart the web server from this checkout, then hard-refresh the page." : `Server returned HTTP ${response.status} instead of JSON.` }; }
+      return { ok: response.ok, data };
+    });
   }
 
   function parse() {
@@ -192,6 +228,28 @@
       .then(({ ok, data }) => { if (ok) { jobs = data.jobs; setSummary("Cancel requested."); render(); } });
   }
 
+  function scanChannel() {
+    const url = $("channelUrl").value.trim();
+    if (!url) { $("channelSummary").textContent = "Enter a channel URL."; return; }
+    const button=$("scanChannelBtn"); button.disabled=true; $("channelSummary").textContent="Scanning public channel…";
+    fetchJson("/api/channel/scan", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url, limit:Number($("channelLimit").value)}) })
+      .then(({ok,data}) => { if (!ok) { $("channelSummary").textContent = data.error || "Channel scan failed."; return; } channelVideos=data.videos; renderChannelVideos(); $("channelSummary").textContent=`Found ${channelVideos.length} public video(s).`; })
+      .catch(error => { $("channelSummary").textContent=`Scan request failed: ${error.message}`; })
+      .finally(() => { button.disabled=false; });
+  }
+
+  function renderChannelVideos() {
+    const container=$("channelVideos"); container.innerHTML="";
+    channelVideos.forEach((video,index) => { const card=document.createElement("label"); card.className="video-card"; card.innerHTML=`<input type="checkbox" data-channel-index="${index}" checked><img src="${escapeHtml(video.thumbnail || "")}" alt=""><span class="meta"><strong>${escapeHtml(video.title)}</strong><small>${escapeHtml(video.upload_date || "")} · ${escapeHtml(video.duration || "")} sec</small></span><button type="button" data-preview-index="${index}">Preview</button>`; container.appendChild(card); });
+    container.querySelectorAll("[data-preview-index]").forEach(button => button.addEventListener("click", event => { event.preventDefault(); fetchJson("/api/preview", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url:channelVideos[Number(button.dataset.previewIndex)].url})}).then(({ok,data})=>{ if(ok) $("preview").src=data.url; else $("channelSummary").textContent=data.error || "Preview unavailable."; }); }));
+    $("downloadChannelBtn").disabled=!channelVideos.length;
+  }
+
+  function downloadChannel() {
+    const selected=[...document.querySelectorAll("[data-channel-index]:checked")].map(box=>channelVideos[Number(box.dataset.channelIndex)]);
+    fetchJson("/api/channel/start", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({videos:selected, output_folder:$("channelFolder").value.trim(), quality:$("channelQuality").value, clip_start:Number($("clipStart").value), clip_end:Number($("clipEnd").value), playlist:$("playlistName").value.trim()})}).then(({ok,data})=>{ $("channelSummary").textContent=ok?`Started ${data.jobs.length} channel download(s).`:data.error; if(ok){jobs=data.jobs; startPolling();} }).catch(error=>{ $("channelSummary").textContent=`Download request failed: ${error.message}`; });
+  }
+
   function startPolling() {
     if (pollTimer) return;
     pollTimer = setInterval(refresh, 1000);
@@ -207,6 +265,8 @@
   $("startBtn").addEventListener("click", start);
   $("refreshBtn").addEventListener("click", refresh);
   $("cancelAllBtn").addEventListener("click", cancelAll);
+  $("scanChannelBtn").addEventListener("click", scanChannel);
+  $("downloadChannelBtn").addEventListener("click", downloadChannel);
 
   const drop = $("drop");
   drop.addEventListener("click", () => $("file").click());
